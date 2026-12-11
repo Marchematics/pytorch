@@ -2337,6 +2337,54 @@ def forward(self, primals_1, primals_2):
         inp = [torch.ones(2, 2, requires_grad=True)]
         self.verify_aot_autograd(f, inp, test_mutation=False)
 
+    def test_view_of_custom_autograd_function_output_aliasing_input(self):
+        class Foo(torch.autograd.Function):
+            @staticmethod
+            def forward(ctx, x):
+                return x.view_as(x)
+
+            @staticmethod
+            def backward(ctx, gx):
+                return gx * 100.0
+
+        for name, f in (
+            ("unsqueeze", lambda x: Foo.apply(x).unsqueeze(0)),
+            ("unsqueeze_expand", lambda x: Foo.apply(x).unsqueeze(0).expand(2, -1)),
+        ):
+            with self.subTest(name):
+                inp = [torch.ones(3, requires_grad=True)]
+                self.verify_aot_autograd(f, inp, test_mutation=False)
+
+    def test_mark_dirty_custom_autograd_function_output_still_aliases_input(self):
+        class Dirty(torch.autograd.Function):
+            @staticmethod
+            def forward(ctx, x):
+                x.mul_(2)
+                ctx.mark_dirty(x)
+                return x
+
+            @staticmethod
+            def backward(ctx, gx):
+                return gx * 2
+
+        def view_of_dirty(x):
+            return Dirty.apply(x).view(-1)
+
+        def relu_after_dirty(x):
+            Dirty.apply(x)
+            x.relu_()
+            return x
+
+        for f in (view_of_dirty, relu_after_dirty):
+            with self.subTest(f.__name__):
+                x = torch.randn(3, requires_grad=True) * 1
+                out = aot_function(f, nop)(x)
+                self.assertEqual(
+                    out.untyped_storage().data_ptr(), x.untyped_storage().data_ptr()
+                )
+                if f is relu_after_dirty:
+                    self.assertTrue(out is x)
+
     def test_input_mutation_requires_grad_detach(self):
         # Here, "a" requires grad, and gets mutated, so we append a copy_() to the end of the graph.
         # Its mutation doesn't take part in autograd though, because we mutated a detach'd view.
@@ -15073,6 +15121,7 @@ FAILING_CACHE_TESTS = (
     "test_backward_mutation_data",  # Custom Autograd Function
     # "test_backward_mutation_metadata",  # Custom Autograd Function
     "test_input_output_aliase_custom_autograd_function",
+    "test_view_of_custom_autograd_function_output_aliasing_input",
 )
 
 
